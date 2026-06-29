@@ -751,6 +751,10 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
     if (ggml_backend_buffer_is_cuda(src->buffer)) {
         ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src->buffer->context;
         ggml_backend_cuda_buffer_context * dst_ctx = (ggml_backend_cuda_buffer_context *)dst->buffer->context;
+        // set the device of the destination buffer, matching the other buffer-interface ops
+        // (set_tensor/get_tensor/memset_tensor/clear); without this the copy is issued from
+        // whatever device is currently active, which on multi-GPU faults on backends without P2P.
+        ggml_cuda_set_device(dst_ctx->device);
         if (src_ctx->device == dst_ctx->device) {
             CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(src), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
         } else {
