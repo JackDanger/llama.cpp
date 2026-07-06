@@ -2406,6 +2406,15 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
             }
         }
 
+#ifdef GGML_USE_HIP
+        // GFX906/GCN: SOLVE_TRI with n>64 is CPU-offloaded (see supports_op) and
+        // cannot be captured into a CUDA/HIP graph; disable graph capture only for
+        // those. The n<=64 custom kernel is a normal GPU op and graph-safe.
+        if (node->op == GGML_OP_SOLVE_TRI && node->src[0] && node->src[0]->ne[0] > 64) {
+            use_cuda_graph = false;
+        }
+#endif
+
         if (!use_cuda_graph) {
             break;
         }
@@ -4637,7 +4646,26 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_CUMSUM:
         case GGML_OP_TRI:
         case GGML_OP_DIAG:
+            return true;
         case GGML_OP_SOLVE_TRI:
+#if defined(GGML_USE_HIP)
+            // GFX906/GCN (Vega20): the non-fast SOLVE_TRI path calls
+            // cublasStrsmBatched -> rocblas_strsm_batched, which hangs/crashes on
+            // gfx906 for any batch_count>=2. The custom kernel (solve_tri.cu) now
+            // handles n<=64 for ANY k on-GPU, so only n>64 still needs the rocblas
+            // path; gate those off and let the scheduler fall back to CPU.
+            // Hybrid gated-deltanet models (Qwen3-Next, Qwen3.5/qwen35moe) use
+            // SOLVE_TRI for their linear-attention (recurrent) layers.
+            {
+                const int cc = ggml_cuda_info().devices[dev_ctx->device].cc;
+                if (GGML_CUDA_CC_IS_GCN(cc)) {
+                    if (op->src[0] && op->src[1]) {
+                        return op->src[0]->ne[0] <= 64;
+                    }
+                    return false;
+                }
+            }
+#endif
             return true;
 
         default:
